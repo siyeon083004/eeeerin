@@ -355,159 +355,96 @@
 
     // =========================================================================
     // Room Directory (다른 기기끼리 공유되는 대기방 목록)
-    // 접속한 사람 중 한 명의 브라우저가 고정 ID로 '목록 허브'가 되고,
-    // 방장들은 5초마다 허브에 방 정보를 보내고, 허브는 모두에게 목록을 뿌림.
-    // 허브가 나가면 남은 사람 중 한 명이 자동으로 허브를 이어받음.
+    // 무료 공용 알림 서버 ntfy.sh에 방 정보를 올리고, 모두가 그걸 구독해서 목록을 만듦.
+    // (폰끼리 직접 연결이 안 돼도 목록은 보임)
+    // ntfy.sh 무료는 IP당 하루 250건까지 → 바뀔 때만 + 90초마다 생존신호만 보냄
     // =========================================================================
-    const LOBBY_PEER_ID = "fquiz_lobby_hub_v2";
-    const ROOM_EXPIRE_MS = 15000;
-    let lobbyPeer = null;
-    let lobbyIsHub = false;
-    let lobbyHubConn = null;     // 내가 허브가 아닐 때: 허브와의 연결
-    let lobbyClients = {};       // 내가 허브일 때: 접속자들
-    let hubRooms = {};           // 내가 허브일 때: 전체 방 목록
-    let lobbyRooms = {};         // 화면에 보여줄 방 목록
-    let lobbyRetryTimer = null;
+    const NTFY_BASE = "https://ntfy.sh/";
+    const LOBBY_TOPIC = "maeum-quiz-lobby-k7x2p9q4";
+    const ROOM_EXPIRE_MS = 4 * 60 * 1000;   // 4분 동안 소식 없으면 목록에서 지움
+    const HEARTBEAT_MS = 90 * 1000;         // 방장 생존신호 간격
+    let lobbyES = null;
+    let lobbyRooms = {};
+    let removedRooms = {};   // 지운 방이 예전 기록으로 되살아나지 않게
+    let clockOffset = 0;     // 내 폰 시계 - 서버 시계
     let lastPublishKey = "";
     let lastPublishAt = 0;
-    let lastRoomsAt = 0;
+    let publishTimer = null;
 
-    function setLobbyStatus(ok) {
+    function setLobbyStatus(state) {
       const el = document.getElementById("lobby-status");
-      if (el) el.textContent = ok ? "🟢 방 목록 연결됨 · 친구가 만든 방이 여기에 떠요" : "🟡 방 목록 연결 중...";
-    }
-
-    function scheduleLobbyRetry() {
-      if (lobbyRetryTimer) return;
-      setLobbyStatus(false);
-      lobbyRetryTimer = setTimeout(() => {
-        lobbyRetryTimer = null;
-        initLobby();
-      }, 800 + Math.random() * 1700);
-    }
-
-    function cleanupLobby() {
-      if (lobbyHubConn) { try { lobbyHubConn.close(); } catch (e) {} lobbyHubConn = null; }
-      Object.values(lobbyClients).forEach(c => { try { c.close(); } catch (e) {} });
-      lobbyClients = {};
-      if (lobbyPeer) { try { lobbyPeer.destroy(); } catch (e) {} lobbyPeer = null; }
-      lobbyIsHub = false;
+      if (!el) return;
+      el.textContent = state === "ok" ? "🟢 방 목록 연결됨 · 친구가 만든 방이 자동으로 떠요"
+        : state === "error" ? "🔴 이 브라우저에서는 방 목록을 불러올 수 없어요 (크롬/사파리로 열어주세요)"
+        : "🟡 방 목록 연결 중...";
     }
 
     function initLobby() {
-      if (typeof Peer === "undefined") return scheduleLobbyRetry();
-      cleanupLobby();
-      lastPublishKey = "";
-      const p = new Peer(LOBBY_PEER_ID, { debug: 0 });
-      lobbyPeer = p;
-
-      p.on("open", () => {
-        if (lobbyPeer !== p) return;
-        lobbyIsHub = true;
-        hubRooms = {};
-        setLobbyStatus(true);
-        publishRoom(true);
-        hubBroadcast();
-      });
-      p.on("connection", (conn) => { if (lobbyPeer === p) setupHubClient(conn); });
-      p.on("error", (err) => {
-        if (lobbyPeer !== p) return;
-        if (err && err.type === "unavailable-id") {
-          // 이미 다른 사람이 허브 → 나는 손님으로 접속
-          try { p.destroy(); } catch (e) {}
-          lobbyPeer = null;
-          joinLobbyAsClient();
-        } else {
-          scheduleLobbyRetry();
-        }
-      });
-      p.on("disconnected", () => { if (lobbyPeer === p) { try { p.reconnect(); } catch (e) { scheduleLobbyRetry(); } } });
+      if (!("EventSource" in window)) return setLobbyStatus("error");
+      if (lobbyES) { try { lobbyES.close(); } catch (e) {} }
+      const es = new EventSource(`${NTFY_BASE}${LOBBY_TOPIC}/sse?since=10m`);
+      lobbyES = es;
+      es.onopen = (ev) => { setLobbyStatus("ok"); if (ev && ev.data) handleLobbyEvent(ev.data); };
+      es.onmessage = (ev) => handleLobbyEvent(ev.data);
+      es.addEventListener("keepalive", (ev) => handleLobbyEvent(ev.data));
+      es.onerror = () => setLobbyStatus("connecting"); // 브라우저가 알아서 다시 연결함
     }
 
-    function joinLobbyAsClient() {
-      const p = new Peer(undefined, { debug: 0 });
-      lobbyPeer = p;
-      lobbyIsHub = false;
+    function handleLobbyEvent(raw) {
+      let m;
+      try { m = JSON.parse(raw); } catch (e) { return; }
+      if (!m) return;
+      const t = (Number(m.time) || 0) * 1000;
+      if (m.event === "open" || m.event === "keepalive") {
+        if (t) clockOffset = Date.now() - t;
+        return;
+      }
+      if (m.event !== "message" || !m.message) return;
+      let d;
+      try { d = JSON.parse(m.message); } catch (e) { return; }
+      if (!d || !d.code) return;
+      const code = String(d.code).slice(0, 6);
 
-      p.on("open", () => {
-        if (lobbyPeer !== p) return;
-        const conn = p.connect(LOBBY_PEER_ID, { reliable: true });
-        lobbyHubConn = conn;
-        const timeout = setTimeout(() => { if (!conn.open && lobbyHubConn === conn) scheduleLobbyRetry(); }, 6000);
-
-        conn.on("open", () => {
-          clearTimeout(timeout);
-          lastRoomsAt = Date.now();
-          setLobbyStatus(true);
-          conn.send({ type: "list_req" });
-          publishRoom(true);
-        });
-        conn.on("data", (msg) => {
-          if (msg && msg.type === "rooms") {
-            lastRoomsAt = Date.now();
-            lobbyRooms = msg.rooms || {};
-            renderLobbyList();
-          }
-        });
-        conn.on("close", () => { if (lobbyHubConn === conn) { lobbyHubConn = null; scheduleLobbyRetry(); } });
-        conn.on("error", () => { if (lobbyHubConn === conn) scheduleLobbyRetry(); });
-      });
-      p.on("error", () => { if (lobbyPeer === p) scheduleLobbyRetry(); });
-    }
-
-    function setupHubClient(conn) {
-      lobbyClients[conn.peer] = conn;
-      conn.on("open", () => conn.send({ type: "rooms", rooms: hubRooms }));
-      conn.on("data", (msg) => {
-        if (!msg || !msg.type) return;
-        if (msg.type === "list_req") {
-          conn.send({ type: "rooms", rooms: hubRooms });
-        } else if (msg.type === "room_update" && msg.room && msg.room.code) {
-          hubRooms[msg.room.code] = sanitizeRoomInfo(msg.room);
-          hubBroadcast();
-        } else if (msg.type === "room_remove" && msg.code) {
-          delete hubRooms[msg.code];
-          hubBroadcast();
-        }
-      });
-      conn.on("close", () => { delete lobbyClients[conn.peer]; });
+      if (d.kind === "remove") {
+        removedRooms[code] = t;
+        delete lobbyRooms[code];
+        renderLobbyList();
+        return;
+      }
+      if (d.kind !== "room") return;
+      if (removedRooms[code] && t <= removedRooms[code]) return;
+      const info = sanitizeRoomInfo(d);
+      info.seenAt = t ? t + clockOffset : Date.now();
+      if (Date.now() - info.seenAt > ROOM_EXPIRE_MS) return;
+      lobbyRooms[code] = info;
+      renderLobbyList();
     }
 
     function sanitizeRoomInfo(r) {
       return {
         code: String(r.code || "").slice(0, 6),
         title: String(r.title || "").slice(0, 20),
-        hostName: String(r.hostName || "").slice(0, 10),
+        hostName: String(r.hostName || "").slice(0, 12),
         isLocked: !!r.isLocked,
         playerCount: Number(r.playerCount) || 1,
         totalRounds: Number(r.totalRounds) || 10,
         targetMode: r.targetMode === "pick" ? "pick" : "random",
-        status: String(r.status || "waiting"),
+        status: r.status === "waiting" ? "waiting" : "playing",
         seenAt: Date.now()
       };
     }
 
-    function hubBroadcast() {
-      if (!lobbyIsHub) return;
-      const now = Date.now();
-      Object.keys(hubRooms).forEach(code => {
-        if (now - (hubRooms[code].seenAt || 0) > ROOM_EXPIRE_MS) delete hubRooms[code];
-      });
-      lobbyRooms = { ...hubRooms };
-      renderLobbyList();
-      const payload = { type: "rooms", rooms: hubRooms };
-      Object.values(lobbyClients).forEach(c => { if (c && c.open) c.send(payload); });
+    function postLobby(obj, keepalive) {
+      try {
+        fetch(NTFY_BASE + LOBBY_TOPIC, { method: "POST", body: JSON.stringify(obj), keepalive: !!keepalive }).catch(() => {});
+      } catch (e) {}
     }
-    setInterval(() => {
-      if (lobbyIsHub) return hubBroadcast();
-      // 허브가 말없이 사라졌으면(창 닫힘 등) 12초 뒤 다시 연결 → 내가 허브가 될 수도 있음
-      if (lobbyHubConn && lobbyHubConn.open && Date.now() - lastRoomsAt > 12000) scheduleLobbyRetry();
-    }, 3000);
 
-    // 방장: 내 방 정보를 허브에 알림 (변경 있거나 4초 지났을 때만)
+    // 방장: 내 방 정보 알리기 (바뀌었을 때 or 90초마다, 최소 3초 간격)
     function publishRoom(force) {
       if (!isHost || !roomState || !roomState.code) return;
       const info = {
+        kind: "room",
         code: roomState.code,
         title: roomState.title,
         hostName: roomState.hostName,
@@ -515,35 +452,36 @@
         playerCount: Object.keys(roomState.players || {}).length,
         totalRounds: roomState.totalRounds,
         targetMode: roomState.targetMode,
-        status: roomState.status
+        status: roomState.status === "waiting" ? "waiting" : "playing"
       };
       const key = JSON.stringify(info);
       const now = Date.now();
-      if (!force && key === lastPublishKey && now - lastPublishAt < 4000) return;
+      if (!force && key === lastPublishKey && now - lastPublishAt < HEARTBEAT_MS) return;
+      if (!force && now - lastPublishAt < 3000) {
+        if (!publishTimer) publishTimer = setTimeout(() => { publishTimer = null; publishRoom(false); }, 3000 - (now - lastPublishAt));
+        return;
+      }
       lastPublishKey = key;
       lastPublishAt = now;
-
-      if (lobbyIsHub) {
-        hubRooms[info.code] = sanitizeRoomInfo(info);
-        hubBroadcast();
-      } else if (lobbyHubConn && lobbyHubConn.open) {
-        lobbyHubConn.send({ type: "room_update", room: info });
-      }
+      delete removedRooms[info.code];
+      lobbyRooms[info.code] = { ...sanitizeRoomInfo(info), seenAt: now };
+      postLobby(info);
     }
 
     function unpublishRoom(code) {
       if (!code) return;
+      if (publishTimer) { clearTimeout(publishTimer); publishTimer = null; }
       lastPublishKey = "";
-      if (lobbyIsHub) {
-        delete hubRooms[code];
-        hubBroadcast();
-      } else if (lobbyHubConn && lobbyHubConn.open) {
-        lobbyHubConn.send({ type: "room_remove", code });
-      }
+      lastPublishAt = 0;
+      removedRooms[code] = Date.now() - clockOffset;
+      delete lobbyRooms[code];
+      postLobby({ kind: "remove", code }, true);
     }
 
     function renderLobbyList() {
-      const entries = Object.values(lobbyRooms || {})
+      const now = Date.now();
+      Object.keys(lobbyRooms).forEach(c => { if (now - (lobbyRooms[c].seenAt || 0) > ROOM_EXPIRE_MS) delete lobbyRooms[c]; });
+      const entries = Object.values(lobbyRooms)
         .sort((a, b) => (a.status === "waiting" ? 0 : 1) - (b.status === "waiting" ? 0 : 1));
       document.getElementById("room-count").textContent = entries.length;
       const listEl = document.getElementById("room-list");
@@ -567,6 +505,7 @@
         </div>
       `).join("");
     }
+    setInterval(() => { if (document.getElementById("lobby-screen").classList.contains("active")) renderLobbyList(); }, 10000);
 
     // =========================================================================
     // Create Room Modal
@@ -664,7 +603,7 @@
 
         closeCreateModal();
         publishRoom(true);
-        heartbeatTimer = setInterval(() => publishRoom(true), 5000);
+        heartbeatTimer = setInterval(() => publishRoom(false), 15000);
 
         enterGameScreen();
       });
@@ -807,7 +746,7 @@
             showToast("방을 찾을 수 없거나 방장이 이미 종료했습니다.");
             cleanupPeer();
           }
-        }, 7000);
+        }, 12000);
 
         conn.on("open", () => {
           connected = true;
@@ -894,7 +833,6 @@
 
     window.addEventListener("beforeunload", () => {
       if (isHost && roomCode) unpublishRoom(roomCode);
-      if (lobbyIsHub) cleanupLobby();
     });
 
     // =========================================================================
