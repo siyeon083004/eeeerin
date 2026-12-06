@@ -176,6 +176,32 @@
       .chat-area { flex: 1; max-width: 420px; }
       .question-text { font-size: 20px; }
     }
+
+    /* LOBBY LIST HEAD + STATUS */
+    .list-head { display:flex; justify-content:space-between; align-items:center; margin-bottom:6px; gap:8px; }
+    .lobby-status { font-size:11px; color:var(--text-sub); margin-bottom:10px; }
+    .badge-open { background: var(--green); color:#fff; }
+    .badge-play { background: #7c3aed; color:#fff; }
+
+    /* CREATE ROOM MODAL */
+    .modal-bg { position:fixed; inset:0; background:rgba(0,0,0,0.6); display:none; align-items:center; justify-content:center; z-index:500; padding:16px; }
+    .modal-bg.show { display:flex; }
+    .modal-box { background:var(--bg-panel); border:1px solid var(--border); border-radius:14px; padding:16px; width:100%; max-width:380px; max-height:90vh; overflow-y:auto; }
+    .modal-box h3 { font-size:16px; color:var(--accent); margin-bottom:10px; }
+    .field-label { display:block; font-size:12px; color:var(--text-sub); margin:10px 0 4px; }
+    .modal-box input, .modal-box select { width:100%; background:var(--bg-card); border:1px solid var(--border); color:#fff; padding:9px 10px; border-radius:8px; font-size:13px; }
+    .pw-hint { font-size:11px; margin-top:4px; color:var(--green); }
+    .pw-hint.locked { color:var(--accent); }
+    .seg { display:flex; gap:6px; }
+    .seg-btn { flex:1; background:var(--bg-card); color:var(--text-main); border:1px solid var(--border); border-radius:8px; padding:9px 6px; font-size:13px; font-weight:700; cursor:pointer; display:flex; flex-direction:column; align-items:center; gap:2px; }
+    .seg-btn small { font-size:10px; font-weight:500; color:var(--text-sub); }
+    .seg-btn.active { border-color:var(--accent); background:rgba(245,185,66,0.18); }
+    .modal-actions { display:flex; gap:8px; justify-content:flex-end; margin-top:16px; }
+
+    /* TARGET PICKER (지정 모드) */
+    .pick-grid { display:flex; flex-wrap:wrap; gap:6px; justify-content:center; max-width:440px; }
+    .pick-btn { background:var(--bg-card); color:var(--text-main); border:1px solid var(--border); border-radius:8px; padding:9px 14px; font-size:13px; font-weight:700; cursor:pointer; }
+    .pick-btn:hover { border-color:var(--accent); background:rgba(245,185,66,0.18); }
   </style>
 </head>
 <body>
@@ -191,43 +217,44 @@
       </div>
     </div>
 
-    <!-- Create Room -->
-    <div class="card-box">
-      <h3>➕ 새 방 만들기 (공개방 / 비밀방)</h3>
-      <div class="form-row">
-        <input type="text" id="room-title-input" maxlength="20" placeholder="방 제목 (예: 퀴즈방)" />
-        <input type="password" id="room-pw-input" maxlength="10" placeholder="비밀번호 (비워두면 공개방)" />
+    <!-- Room List (다른 기기끼리도 공유되는 대기방 목록) -->
+    <div class="list-head">
+      <strong style="font-size:14px;">📋 대기방 목록 (<span id="room-count">0</span>)</strong>
+      <div style="display:flex; gap:6px;">
+        <button class="btn btn-secondary btn-sm" onclick="joinByCode()">🔑 코드 입장</button>
+        <button class="btn btn-sm" onclick="openCreateModal()">➕ 방 만들기</button>
       </div>
-      <div class="form-row">
-        <select id="round-count-select">
-          <option value="5">5라운드</option>
-          <option value="10" selected>10라운드</option>
-          <option value="15">15라운드</option>
-          <option value="20">20라운드</option>
-        </select>
-        <select id="target-mode-select">
-          <option value="turn" selected>주인공 순서대로 돌아가며</option>
-          <option value="random">주인공 매 라운드 랜덤</option>
-        </select>
+    </div>
+    <div id="lobby-status" class="lobby-status">🟡 방 목록 연결 중...</div>
+    <div id="room-list"></div>
+  </div>
+
+  <!-- CREATE ROOM MODAL -->
+  <div id="create-modal" class="modal-bg" onclick="if (event.target === this) closeCreateModal()">
+    <div class="modal-box">
+      <h3>➕ 새 방 만들기</h3>
+      <label class="field-label">방 제목</label>
+      <input type="text" id="room-title-input" maxlength="20" placeholder="방 제목 (예: 퀴즈방)" />
+      <label class="field-label">비밀번호</label>
+      <input type="password" id="room-pw-input" maxlength="10" placeholder="비워두면 공개방" oninput="updatePwHint()" />
+      <div id="pw-hint" class="pw-hint">🔓 공개방으로 만들어져요</div>
+      <label class="field-label">라운드 수</label>
+      <select id="round-count-select">
+        <option value="5">5라운드</option>
+        <option value="10" selected>10라운드</option>
+        <option value="15">15라운드</option>
+        <option value="20">20라운드</option>
+      </select>
+      <label class="field-label">주인공 정하는 방식</label>
+      <div class="seg">
+        <button type="button" class="seg-btn active" data-mode="random" onclick="setCreateMode('random')">🎲 랜덤<small>매 라운드 무작위</small></button>
+        <button type="button" class="seg-btn" data-mode="pick" onclick="setCreateMode('pick')">👆 지정<small>방장이 직접 고름</small></button>
+      </div>
+      <div class="modal-actions">
+        <button class="btn btn-secondary" onclick="closeCreateModal()">취소</button>
         <button class="btn" id="create-room-btn" onclick="createRoom()">방 만들기</button>
       </div>
     </div>
-
-    <!-- Direct Join by Code -->
-    <div class="card-box">
-      <h3>🔑 방 코드로 바로 입장</h3>
-      <div class="form-row" style="margin-bottom:0;">
-        <input type="text" id="join-code-input" placeholder="친구에게 받은 6자리 방 코드 입력" style="text-transform:uppercase;" />
-        <button class="btn btn-secondary" onclick="joinByCode()">입장하기</button>
-      </div>
-    </div>
-
-    <!-- Room List (Auto-synced within browser + active public rooms) -->
-    <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
-      <strong style="font-size:14px;">📋 방 대기 목록 (<span id="room-count">0</span>)</strong>
-      <span style="font-size:11px; color:var(--text-sub);">초대 링크 접속 시 자동 입장</span>
-    </div>
-    <div id="room-list"></div>
   </div>
 
   <!-- 2. GAME ROOM SCREEN -->
@@ -324,79 +351,254 @@
         .replace(/&/g, "&amp;")
         .replace(/</g, "&lt;")
         .replace(/>/g, "&gt;")
-        .replace(/"/g, "&quot;");
+        .replace(/"/g, "&quot;")
+        .replace(/'/g, "&#39;");
     }
 
     // =========================================================================
-    // Room Directory Sync (BroadcastChannel + LocalStorage for instant lobby list)
+    // Room Directory (다른 기기끼리 공유되는 대기방 목록)
+    // 접속한 사람 중 한 명의 브라우저가 고정 ID로 '목록 허브'가 되고,
+    // 방장들은 5초마다 허브에 방 정보를 보내고, 허브는 모두에게 목록을 뿌림.
+    // 허브가 나가면 남은 사람 중 한 명이 자동으로 허브를 이어받음.
     // =========================================================================
-    const LOBBY_KEY = "friend_quiz_public_rooms_v1";
-    const bc = ("BroadcastChannel" in window) ? new BroadcastChannel("friend_quiz_lobby") : null;
+    const LOBBY_PEER_ID = "fquiz_lobby_hub_v2";
+    const ROOM_EXPIRE_MS = 15000;
+    let lobbyPeer = null;
+    let lobbyIsHub = false;
+    let lobbyHubConn = null;     // 내가 허브가 아닐 때: 허브와의 연결
+    let lobbyClients = {};       // 내가 허브일 때: 접속자들
+    let hubRooms = {};           // 내가 허브일 때: 전체 방 목록
+    let lobbyRooms = {};         // 화면에 보여줄 방 목록
+    let lobbyRetryTimer = null;
+    let lastPublishKey = "";
+    let lastPublishAt = 0;
+    let lastRoomsAt = 0;
 
-    function getStoredRooms() {
-      try {
-        const raw = JSON.parse(localStorage.getItem(LOBBY_KEY) || "{}");
-        const now = Date.now();
-        const valid = {};
-        Object.entries(raw).forEach(([code, info]) => {
-          if (now - (info.updatedAt || 0) < 1000 * 60 * 30) valid[code] = info;
+    function setLobbyStatus(ok) {
+      const el = document.getElementById("lobby-status");
+      if (el) el.textContent = ok ? "🟢 방 목록 연결됨 · 친구가 만든 방이 여기에 떠요" : "🟡 방 목록 연결 중...";
+    }
+
+    function scheduleLobbyRetry() {
+      if (lobbyRetryTimer) return;
+      setLobbyStatus(false);
+      lobbyRetryTimer = setTimeout(() => {
+        lobbyRetryTimer = null;
+        initLobby();
+      }, 800 + Math.random() * 1700);
+    }
+
+    function cleanupLobby() {
+      if (lobbyHubConn) { try { lobbyHubConn.close(); } catch (e) {} lobbyHubConn = null; }
+      Object.values(lobbyClients).forEach(c => { try { c.close(); } catch (e) {} });
+      lobbyClients = {};
+      if (lobbyPeer) { try { lobbyPeer.destroy(); } catch (e) {} lobbyPeer = null; }
+      lobbyIsHub = false;
+    }
+
+    function initLobby() {
+      if (typeof Peer === "undefined") return scheduleLobbyRetry();
+      cleanupLobby();
+      lastPublishKey = "";
+      const p = new Peer(LOBBY_PEER_ID, { debug: 0 });
+      lobbyPeer = p;
+
+      p.on("open", () => {
+        if (lobbyPeer !== p) return;
+        lobbyIsHub = true;
+        hubRooms = {};
+        setLobbyStatus(true);
+        publishRoom(true);
+        hubBroadcast();
+      });
+      p.on("connection", (conn) => { if (lobbyPeer === p) setupHubClient(conn); });
+      p.on("error", (err) => {
+        if (lobbyPeer !== p) return;
+        if (err && err.type === "unavailable-id") {
+          // 이미 다른 사람이 허브 → 나는 손님으로 접속
+          try { p.destroy(); } catch (e) {}
+          lobbyPeer = null;
+          joinLobbyAsClient();
+        } else {
+          scheduleLobbyRetry();
+        }
+      });
+      p.on("disconnected", () => { if (lobbyPeer === p) { try { p.reconnect(); } catch (e) { scheduleLobbyRetry(); } } });
+    }
+
+    function joinLobbyAsClient() {
+      const p = new Peer(undefined, { debug: 0 });
+      lobbyPeer = p;
+      lobbyIsHub = false;
+
+      p.on("open", () => {
+        if (lobbyPeer !== p) return;
+        const conn = p.connect(LOBBY_PEER_ID, { reliable: true });
+        lobbyHubConn = conn;
+        const timeout = setTimeout(() => { if (!conn.open && lobbyHubConn === conn) scheduleLobbyRetry(); }, 6000);
+
+        conn.on("open", () => {
+          clearTimeout(timeout);
+          lastRoomsAt = Date.now();
+          setLobbyStatus(true);
+          conn.send({ type: "list_req" });
+          publishRoom(true);
         });
-        return valid;
-      } catch (e) { return {}; }
+        conn.on("data", (msg) => {
+          if (msg && msg.type === "rooms") {
+            lastRoomsAt = Date.now();
+            lobbyRooms = msg.rooms || {};
+            renderLobbyList();
+          }
+        });
+        conn.on("close", () => { if (lobbyHubConn === conn) { lobbyHubConn = null; scheduleLobbyRetry(); } });
+        conn.on("error", () => { if (lobbyHubConn === conn) scheduleLobbyRetry(); });
+      });
+      p.on("error", () => { if (lobbyPeer === p) scheduleLobbyRetry(); });
     }
 
-    function advertiseRoom(roomState) {
-      if (!roomState || !roomState.code) return;
-      const rooms = getStoredRooms();
-      rooms[roomState.code] = {
+    function setupHubClient(conn) {
+      lobbyClients[conn.peer] = conn;
+      conn.on("open", () => conn.send({ type: "rooms", rooms: hubRooms }));
+      conn.on("data", (msg) => {
+        if (!msg || !msg.type) return;
+        if (msg.type === "list_req") {
+          conn.send({ type: "rooms", rooms: hubRooms });
+        } else if (msg.type === "room_update" && msg.room && msg.room.code) {
+          hubRooms[msg.room.code] = sanitizeRoomInfo(msg.room);
+          hubBroadcast();
+        } else if (msg.type === "room_remove" && msg.code) {
+          delete hubRooms[msg.code];
+          hubBroadcast();
+        }
+      });
+      conn.on("close", () => { delete lobbyClients[conn.peer]; });
+    }
+
+    function sanitizeRoomInfo(r) {
+      return {
+        code: String(r.code || "").slice(0, 6),
+        title: String(r.title || "").slice(0, 20),
+        hostName: String(r.hostName || "").slice(0, 10),
+        isLocked: !!r.isLocked,
+        playerCount: Number(r.playerCount) || 1,
+        totalRounds: Number(r.totalRounds) || 10,
+        targetMode: r.targetMode === "pick" ? "pick" : "random",
+        status: String(r.status || "waiting"),
+        seenAt: Date.now()
+      };
+    }
+
+    function hubBroadcast() {
+      if (!lobbyIsHub) return;
+      const now = Date.now();
+      Object.keys(hubRooms).forEach(code => {
+        if (now - (hubRooms[code].seenAt || 0) > ROOM_EXPIRE_MS) delete hubRooms[code];
+      });
+      lobbyRooms = { ...hubRooms };
+      renderLobbyList();
+      const payload = { type: "rooms", rooms: hubRooms };
+      Object.values(lobbyClients).forEach(c => { if (c && c.open) c.send(payload); });
+    }
+    setInterval(() => {
+      if (lobbyIsHub) return hubBroadcast();
+      // 허브가 말없이 사라졌으면(창 닫힘 등) 12초 뒤 다시 연결 → 내가 허브가 될 수도 있음
+      if (lobbyHubConn && lobbyHubConn.open && Date.now() - lastRoomsAt > 12000) scheduleLobbyRetry();
+    }, 3000);
+
+    // 방장: 내 방 정보를 허브에 알림 (변경 있거나 4초 지났을 때만)
+    function publishRoom(force) {
+      if (!isHost || !roomState || !roomState.code) return;
+      const info = {
         code: roomState.code,
         title: roomState.title,
         hostName: roomState.hostName,
         isLocked: !!roomState.password,
         playerCount: Object.keys(roomState.players || {}).length,
         totalRounds: roomState.totalRounds,
-        status: roomState.status,
-        updatedAt: Date.now()
+        targetMode: roomState.targetMode,
+        status: roomState.status
       };
-      localStorage.setItem(LOBBY_KEY, JSON.stringify(rooms));
-      if (bc) bc.postMessage({ type: "sync" });
+      const key = JSON.stringify(info);
+      const now = Date.now();
+      if (!force && key === lastPublishKey && now - lastPublishAt < 4000) return;
+      lastPublishKey = key;
+      lastPublishAt = now;
+
+      if (lobbyIsHub) {
+        hubRooms[info.code] = sanitizeRoomInfo(info);
+        hubBroadcast();
+      } else if (lobbyHubConn && lobbyHubConn.open) {
+        lobbyHubConn.send({ type: "room_update", room: info });
+      }
     }
 
-    function removeAdvertisedRoom(code) {
-      const rooms = getStoredRooms();
-      delete rooms[code];
-      localStorage.setItem(LOBBY_KEY, JSON.stringify(rooms));
-      if (bc) bc.postMessage({ type: "sync" });
+    function unpublishRoom(code) {
+      if (!code) return;
+      lastPublishKey = "";
+      if (lobbyIsHub) {
+        delete hubRooms[code];
+        hubBroadcast();
+      } else if (lobbyHubConn && lobbyHubConn.open) {
+        lobbyHubConn.send({ type: "room_remove", code });
+      }
     }
 
     function renderLobbyList() {
-      const rooms = getStoredRooms();
-      const entries = Object.values(rooms);
+      const entries = Object.values(lobbyRooms || {})
+        .sort((a, b) => (a.status === "waiting" ? 0 : 1) - (b.status === "waiting" ? 0 : 1));
       document.getElementById("room-count").textContent = entries.length;
       const listEl = document.getElementById("room-list");
 
       if (entries.length === 0) {
-        listEl.innerHTML = `<div style="text-align:center; color:var(--text-sub); padding:28px 10px; font-size:13px; line-height:1.5;">현재 목록에 표시된 방이 없습니다.<br/>위에서 방을 만들거나 친구가 보낸 초대 링크로 접속하세요!</div>`;
+        listEl.innerHTML = `<div style="text-align:center; color:var(--text-sub); padding:28px 10px; font-size:13px; line-height:1.5;">아직 대기 중인 방이 없어요.<br/>오른쪽 위 <b>➕ 방 만들기</b>로 방을 만들어 보세요!</div>`;
         return;
       }
 
       listEl.innerHTML = entries.map(r => `
         <div class="room-item">
-          <div>
+          <div style="min-width:0;">
             <div class="room-info-title">
-              ${r.isLocked ? '<span class="badge badge-lock">🔒 비밀방</span>' : ''}
-              <span>${escapeHtml(r.title)}</span>
-              <span style="font-size:11px; color:var(--accent);">[${r.code}]</span>
+              ${r.isLocked ? '<span class="badge badge-lock">🔒 비번방</span>' : '<span class="badge badge-open">🔓 공개방</span>'}
+              <span style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${escapeHtml(r.title)}</span>
+              ${r.status === "waiting" ? '' : '<span class="badge badge-play">게임중</span>'}
             </div>
-            <div class="room-info-sub">방장: ${escapeHtml(r.hostName)} · 인원 ${r.playerCount}명 · ${r.totalRounds}라운드</div>
+            <div class="room-info-sub">방장 ${escapeHtml(r.hostName)} · ${r.playerCount}명 · ${r.totalRounds}R · 주인공 ${r.targetMode === "pick" ? "👆지정" : "🎲랜덤"}</div>
           </div>
-          <button class="btn btn-sm" onclick="connectToRoom('${r.code}')">입장</button>
+          <button class="btn btn-sm" onclick="connectToRoom('${escapeHtml(r.code)}')">입장</button>
         </div>
       `).join("");
     }
 
-    if (bc) bc.onmessage = () => renderLobbyList();
-    window.addEventListener("storage", (e) => { if (e.key === LOBBY_KEY) renderLobbyList(); });
+    // =========================================================================
+    // Create Room Modal
+    // =========================================================================
+    let createMode = "random";
+
+    function openCreateModal() {
+      document.getElementById("room-title-input").value = "";
+      document.getElementById("room-pw-input").value = "";
+      updatePwHint();
+      setCreateMode("random");
+      document.getElementById("create-modal").classList.add("show");
+      setTimeout(() => document.getElementById("room-title-input").focus(), 50);
+    }
+
+    function closeCreateModal() {
+      document.getElementById("create-modal").classList.remove("show");
+    }
+
+    function updatePwHint() {
+      const has = document.getElementById("room-pw-input").value.trim().length > 0;
+      const el = document.getElementById("pw-hint");
+      el.textContent = has ? "🔒 비번방으로 만들어져요 (입장할 때 비밀번호 필요)" : "🔓 공개방으로 만들어져요";
+      el.classList.toggle("locked", has);
+    }
+
+    function setCreateMode(mode) {
+      createMode = mode === "pick" ? "pick" : "random";
+      document.querySelectorAll(".seg-btn").forEach(b => b.classList.toggle("active", b.dataset.mode === createMode));
+    }
 
     // =========================================================================
     // P2P Multiplayer Engine (Host = Authoritative State, Clients = Peer Connections)
@@ -421,7 +623,7 @@
       const title = document.getElementById("room-title-input").value.trim() || `${myName}의 퀴즈방`;
       const password = document.getElementById("room-pw-input").value.trim();
       const totalRounds = parseInt(document.getElementById("round-count-select").value, 10);
-      const targetMode = document.getElementById("target-mode-select").value;
+      const targetMode = createMode;
 
       const btn = document.getElementById("create-room-btn");
       btn.disabled = true;
@@ -450,6 +652,7 @@
           round: 0,
           turnIndex: 0,
           targetId: "",
+          lastTargetId: "",
           currentQ: null,
           usedIndices: [],
           answers: {},
@@ -463,8 +666,9 @@
 
         // Update URL hash so sharing current browser URL invites directly
         window.location.hash = roomCode;
-        advertiseRoom(roomState);
-        heartbeatTimer = setInterval(() => advertiseRoom(roomState), 5000);
+        closeCreateModal();
+        publishRoom(true);
+        heartbeatTimer = setInterval(() => publishRoom(true), 5000);
 
         enterGameScreen();
       });
@@ -476,8 +680,11 @@
       peer.on("error", (err) => {
         btn.disabled = false;
         btn.textContent = "방 만들기";
-        showToast("연결 오류가 발생했습니다. 다시 시도해 주세요.");
         console.error(err);
+        if (!roomState) {
+          showToast("연결 오류가 발생했습니다. 다시 시도해 주세요.");
+          cleanupPeer();
+        }
       });
     }
 
@@ -548,7 +755,7 @@
 
     function broadcastState() {
       if (!isHost || !roomState) return;
-      advertiseRoom(roomState);
+      publishRoom(false);
       renderGameRoom();
       Object.values(clientConns).forEach(conn => {
         if (conn && conn.open) {
@@ -558,8 +765,8 @@
     }
 
     function joinByCode() {
-      const code = document.getElementById("join-code-input").value.trim().toUpperCase();
-      if (!code) return showToast("방 코드를 입력하세요.");
+      const code = (prompt("친구에게 받은 6자리 방 코드를 입력하세요:") || "").trim().toUpperCase();
+      if (!code) return;
       connectToRoom(code);
     }
 
@@ -568,11 +775,13 @@
       code = code.trim().toUpperCase();
       roomCode = code;
 
-      // Check if password prompt needed from local directory
-      const known = getStoredRooms()[code];
+      // 목록에서 비번방이면 미리 비밀번호 물어보기
+      const known = lobbyRooms[code];
       let pw = "";
       if (known && known.isLocked) {
-        pw = prompt("비밀방입니다. 비밀번호를 입력하세요:") || "";
+        const input = prompt("🔒 비번방입니다. 비밀번호를 입력하세요:");
+        if (input === null) return;
+        pw = input;
       }
 
       showToast("방에 접속하는 중...");
@@ -600,7 +809,8 @@
         conn.on("data", (msg) => {
           if (msg.type === "join_error") {
             if (msg.reason.includes("비밀번호")) {
-              const retryPw = prompt("비밀번호가 틀렸습니다. 다시 입력하세요:");
+              const retryPw = prompt(pw ? "비밀번호가 틀렸습니다. 다시 입력하세요:" : "🔒 비번방입니다. 비밀번호를 입력하세요:");
+              pw = retryPw || "";
               if (retryPw !== null) {
                 conn.send({ type: "join", uid: myId, name: myName, password: retryPw });
                 return;
@@ -639,7 +849,7 @@
     }
 
     function leaveRoom() {
-      if (isHost && roomCode) removeAdvertisedRoom(roomCode);
+      if (isHost && roomCode) unpublishRoom(roomCode);
       cleanupPeer();
       roomState = null;
       roomCode = "";
@@ -660,7 +870,8 @@
     }
 
     window.addEventListener("beforeunload", () => {
-      if (isHost && roomCode) removeAdvertisedRoom(roomCode);
+      if (isHost && roomCode) unpublishRoom(roomCode);
+      if (lobbyIsHub) cleanupLobby();
     });
 
     // =========================================================================
@@ -673,11 +884,12 @@
 
       pIds.forEach(pid => { roomState.players[pid].score = 0; });
       roomState.round = 0;
-      roomState.turnIndex = 0;
+      roomState.lastTargetId = "";
       roomState.usedIndices = [];
       advanceRound();
     }
 
+    // 다음 라운드로: 랜덤이면 바로 시작, 지정이면 방장이 주인공 고르는 단계로
     function advanceRound() {
       if (!isHost) return;
       const nextRound = (roomState.round || 0) + 1;
@@ -691,13 +903,51 @@
       const pIds = Object.keys(roomState.players || {});
       if (pIds.length === 0) return;
 
-      let targetId = pIds[0];
-      if (roomState.targetMode === "random") {
-        targetId = pIds[Math.floor(Math.random() * pIds.length)];
-      } else {
-        targetId = pIds[(roomState.turnIndex || 0) % pIds.length];
+      if (roomState.targetMode === "pick") {
+        roomState.status = "picking";
+        roomState.targetId = "";
+        roomState.currentQ = null;
+        roomState.answers = {};
+        pushHostSysMsg(`👆 ${nextRound}라운드 — 방장이 주인공을 고르는 중...`);
+        broadcastState();
+        return;
       }
 
+      beginRound(chooseRandomTarget());
+    }
+
+    // 랜덤 주인공 (2명 이상이면 직전 주인공은 연속으로 안 걸리게)
+    function chooseRandomTarget() {
+      const pIds = Object.keys(roomState.players || {});
+      let pool = pIds;
+      if (pIds.length > 1 && roomState.lastTargetId) {
+        pool = pIds.filter(pid => pid !== roomState.lastTargetId);
+      }
+      return pool[Math.floor(Math.random() * pool.length)];
+    }
+
+    // 지정 모드: 방장이 주인공 선택
+    function pickTarget(pid) {
+      if (!isHost || !roomState || roomState.status !== "picking") return;
+      if (!roomState.players[pid]) return showToast("그 플레이어는 방에 없어요.");
+      beginRound(pid);
+    }
+
+    function pickRandomTarget() {
+      if (!isHost || !roomState || roomState.status !== "picking") return;
+      beginRound(chooseRandomTarget());
+    }
+
+    // 대기실에서 방장이 주인공 방식 바꾸기
+    function toggleTargetMode() {
+      if (!isHost || !roomState || roomState.status !== "waiting") return;
+      roomState.targetMode = roomState.targetMode === "pick" ? "random" : "pick";
+      pushHostSysMsg(`주인공 방식이 [${roomState.targetMode === "pick" ? "👆 지정" : "🎲 랜덤"}]으로 바뀌었습니다.`);
+      broadcastState();
+    }
+
+    function beginRound(targetId) {
+      const nextRound = (roomState.round || 0) + 1;
       const used = new Set(roomState.usedIndices || []);
       let qIdx = Math.floor(Math.random() * QUIZ_QUESTIONS.length);
       let tries = 0;
@@ -709,8 +959,8 @@
 
       roomState.status = "playing";
       roomState.round = nextRound;
-      roomState.turnIndex = (roomState.turnIndex || 0) + 1;
       roomState.targetId = targetId;
+      roomState.lastTargetId = targetId;
       roomState.currentQ = QUIZ_QUESTIONS[qIdx];
       roomState.usedIndices = Array.from(used);
       roomState.answers = {};
@@ -860,6 +1110,9 @@
       if (r.status === "waiting") {
         roundInd.textContent = "대기중";
         nudgeAllBtn.style.display = "none";
+      } else if (r.status === "picking") {
+        roundInd.textContent = `${(r.round || 0) + 1}/${r.totalRounds}R 주인공 선택`;
+        nudgeAllBtn.style.display = "none";
       } else if (r.status === "playing") {
         roundInd.textContent = `${r.round}/${r.totalRounds}R`;
         nudgeAllBtn.style.display = "inline-block";
@@ -910,7 +1163,11 @@
       if (r.status === "waiting") {
         stageEl.innerHTML = `
           <div style="margin-bottom:6px; font-size:16px; font-weight:800;">친구들을 기다리는 중...</div>
-          <div style="font-size:12px; color:var(--text-sub); margin-bottom:14px;">아래 초대 링크를 복사해서 친구들에게 보내면 바로 입장됩니다!</div>
+          <div style="font-size:12px; color:var(--text-sub); margin-bottom:10px;">대기방 목록에 떠 있어요. 초대 링크를 보내도 바로 입장됩니다!</div>
+          <div style="font-size:12px; margin-bottom:14px; display:flex; align-items:center; gap:6px; justify-content:center;">
+            주인공 방식: <strong style="color:var(--accent);">${r.targetMode === "pick" ? "👆 지정 (방장이 고름)" : "🎲 랜덤"}</strong>
+            ${amIHost ? `<button class="btn btn-secondary btn-sm" onclick="toggleTargetMode()">바꾸기</button>` : ""}
+          </div>
           <div style="display:flex; gap:8px; flex-wrap:wrap; justify-content:center;">
             <button class="btn btn-secondary" onclick="copyInviteLink()">🔗 초대 링크 복사</button>
             <button class="btn btn-secondary" onclick="addCustomQuestion()">✍️ 커스텀 문제 추가</button>
@@ -918,6 +1175,20 @@
               ? `<button class="btn" onclick="startGame()">🚀 게임 시작 (${Object.keys(players).length}명)</button>`
               : `<span style="font-size:12px; color:var(--accent); align-self:center;">방장이 시작하길 기다리는 중...</span>`}
           </div>
+        `;
+      } else if (r.status === "picking") {
+        const nextR = (r.round || 0) + 1;
+        stageEl.innerHTML = amIHost ? `
+          <div class="target-banner">👆 ${nextR}라운드 주인공을 골라주세요</div>
+          <div class="pick-grid">
+            ${Object.entries(players).map(([pid, p]) => `
+              <button class="pick-btn" onclick="pickTarget('${escapeHtml(pid)}')">${escapeHtml(p.name)}${pid === myId ? " (나)" : ""}</button>
+            `).join("")}
+          </div>
+          <button class="btn btn-secondary btn-sm" style="margin-top:12px;" onclick="pickRandomTarget()">🎲 이번만 랜덤으로</button>
+        ` : `
+          <div class="target-banner">👆 ${nextR}라운드</div>
+          <div style="font-size:16px; font-weight:800;">방장이 주인공을 고르는 중...</div>
         `;
       } else if (r.status === "playing" && r.currentQ) {
         const targetName = players[r.targetId]?.name || "주인공";
@@ -1000,11 +1271,11 @@
       showToast("초대 링크가 복사되었습니다! 친구들에게 보내세요.");
     }
 
-    // Boot: Auto-join if URL has #ROOMCODE
+    // Boot: 방 목록 연결 + 초대 링크(#ROOMCODE)면 자동 입장
     renderLobbyList();
+    initLobby();
     const initialHash = window.location.hash.replace("#", "").trim().toUpperCase();
     if (initialHash && initialHash.length === 6) {
-      document.getElementById("join-code-input").value = initialHash;
       setTimeout(() => connectToRoom(initialHash), 250);
     }
   </script>
