@@ -202,6 +202,18 @@
     .pick-grid { display:flex; flex-wrap:wrap; gap:6px; justify-content:center; max-width:440px; }
     .pick-btn { background:var(--bg-card); color:var(--text-main); border:1px solid var(--border); border-radius:8px; padding:9px 14px; font-size:13px; font-weight:700; cursor:pointer; }
     .pick-btn:hover { border-color:var(--accent); background:rgba(245,185,66,0.18); }
+    .rv-title { font-size:13px; font-weight:800; color:var(--accent); margin:14px 0 6px; text-align:left; }
+    .rv-item { text-align:left; background:rgba(0,0,0,0.25); border-radius:8px; padding:8px 10px; margin-bottom:6px; }
+    .rv-q { font-size:12px; color:#cbd5e1; margin-bottom:3px; }
+    .rv-t { font-size:13px; color:#fff; margin-bottom:4px; }
+    .rv-g { display:flex; flex-wrap:wrap; gap:4px 10px; font-size:12px; }
+    .rv-ok { color:#86efac; font-weight:700; }
+    .rv-no { color:#fca5a5; }
+    .rv-opt { width:100%; background:var(--bg-card); border:1px solid var(--border); border-radius:8px; padding:8px 12px; text-align:left; }
+    .rv-opt-ans { border-color:var(--green); background:rgba(56,193,114,0.16); }
+    .rv-opt-main { display:flex; align-items:center; gap:8px; font-size:13px; font-weight:600; }
+    .rv-badge { font-size:11px; color:#86efac; font-weight:800; white-space:nowrap; }
+    .rv-opt-names { text-align:right; font-size:10px; color:#7dd3fc; margin-top:3px; line-height:1.3; word-break:break-all; }
   </style>
 </head>
 <body>
@@ -560,6 +572,9 @@
     let joinPw = "";
     let askingPw = false;
     let lastRejoinAt = 0;
+    let myAns = [];             // 내가 고른 답들 (내 폰에만 저장)
+    let myIdx = 0;              // 내가 지금 푸는 문제 번호
+    let myGid = "";             // 어떤 게임의 기록인지
 
     const ROOM_TOPIC_PREFIX = "maeum-quiz-r-k7x2p9q4-";
     const PLAYER_TIMEOUT_MS = 5 * 60 * 1000;   // 5분 동안 소식 없으면 퇴장 처리
@@ -606,6 +621,10 @@
       } catch (e) {}
     }
 
+    function joinPayload() {
+      return { type: "join", name: myName, password: joinPw, gid: myGid, ans: myAns };
+    }
+
     function sendToHost(obj, keepalive) {
       if (!roomCode) return;
       netPost(clientTopic(roomCode), Object.assign({}, obj, { uid: myId }), keepalive);
@@ -639,12 +658,10 @@
 
       roomState = {
         code, title, password,
-        hostId: myId, hostName: myName,
+        hostId: myId, hostName: myName, mainTargetId: myId,
         totalRounds, targetMode,
         status: "waiting",
-        round: 0, turnIndex: 0,
-        targetId: "", lastTargetId: "",
-        currentQ: null, usedIndices: [], answers: {},
+        round: 0, gameId: "", rounds: [], answers: {},
         players: { [myId]: { name: myName, score: 0, joinedAt: Date.now() } },
         messages: []
       };
@@ -670,8 +687,20 @@
         }
         lastSeen[uid] = Date.now();
         if (roomState.players[uid]) { broadcastState(true); return; }   // 재시도/재입장 → 상태만 다시 보내줌
+        const sameGame = roomState.status === "playing" && msg.gid && msg.gid === roomState.gameId;
+        const inGame = roomState.status === "playing" || roomState.status === "revealing";
+        if (inGame && !sameGame) {
+          netPost(hostTopic(roomCode), { k: "join_error", uid, reason: "이미 게임이 진행 중이에요. 이번 판이 끝난 뒤에 들어와 주세요." });
+          return;
+        }
         const joinName = uniqueName(msg.name, uid);
         roomState.players[uid] = { name: joinName, score: departedScores[uid] || 0, joinedAt: Date.now() };
+        if (sameGame && Array.isArray(msg.ans)) {   // 오래 쉬다 돌아온 사람: 내 폰에 있던 답을 복구
+          const N = (roomState.rounds || []).length;
+          const arr = Array(N).fill(null);
+          msg.ans.slice(0, N).forEach((v, i) => { if (Number.isInteger(v) && v >= 0 && v <= 4) arr[i] = v; });
+          roomState.answers[uid] = arr;
+        }
         pushHostSysMsg(`${joinName}님께서 입장하셨습니다.`);
         broadcastState(true);
         return;
@@ -683,7 +712,7 @@
       const pname = roomState.players[uid].name;
 
       if (msg.type === "answer") {
-        handleAnswerSubmit(uid, Number(msg.optIdx));
+        handleAnswerSubmit(uid, Number(msg.r), Number(msg.optIdx));
       } else if (msg.type === "chat") {
         const text = String(msg.text || "").trim().slice(0, 120);
         if (!text) return;
@@ -705,17 +734,9 @@
       departedScores[uid] = roomState.players[uid].score || 0;
       delete roomState.players[uid];
       delete lastSeen[uid];
+      if (roomState.answers) delete roomState.answers[uid];
       pushHostSysMsg(`${leftName}님이 퇴장했습니다.`);
-      if (roomState.status === "playing") {
-        if (roomState.answers) delete roomState.answers[uid];
-        if (uid === roomState.targetId) {
-          pushHostSysMsg(`주인공이 나가서 ${roomState.round}라운드를 다시 진행합니다.`);
-          roomState.round = Math.max(0, (roomState.round || 1) - 1);
-          advanceRound();
-          return;
-        }
-        checkAllAnsweredHost();
-      }
+      checkAllAnsweredHost();   // 남은 사람이 다 풀었으면 바로 공개
       broadcastState();
     }
 
@@ -744,6 +765,8 @@
       if (!isHost || !roomState) return;
       const s = Object.assign({}, roomState);
       delete s.password; delete s.customQueue; delete s.usedTopics; delete s.usedIndices;
+      s.progress = computeProgress(roomState);
+      if (roomState.status === "playing" || roomState.status === "waiting") delete s.answers;   // 정답 공개 전에는 남의 답을 안 보냄
       s.seq = ++stateSeq;
       // 서버 한 건 크기 제한(4KB)에 맞춰 최근 채팅만 실음 (참가자는 번호로 이어붙임)
       let msgs = roomState.messages.slice(-12);
@@ -777,7 +800,7 @@
 
       showToast("방에 접속하는 중...");
       const gen = netGen;
-      const sendJoin = () => sendToHost({ type: "join", name: myName, password: joinPw });
+      const sendJoin = () => sendToHost(joinPayload());
       clientES = subscribe(hostTopic(code), gen, handleHostMsg, sendJoin);
 
       // 5초마다 입장 재요청, 15초 안에 안 되면 포기
@@ -810,7 +833,7 @@
           askingPw = false;
           if (retryPw !== null) {
             joinPw = retryPw;
-            sendToHost({ type: "join", name: myName, password: joinPw });
+            sendToHost(joinPayload());
             return;
           }
         }
@@ -849,7 +872,7 @@
       renderGameRoom();
       if (!amIn && Date.now() - lastRejoinAt > 4000) {   // 오래 쉬다 돌아와서 빠져 있으면 다시 입장
         lastRejoinAt = Date.now();
-        sendToHost({ type: "join", name: myName, password: joinPw });
+        sendToHost(joinPayload());
       }
     }
 
@@ -902,6 +925,7 @@
       stateSeq = 0; lastSeq = -1; msgCounter = 0;
       localMsgs = {}; lastSeen = {}; departedScores = {};
       askingPw = false;
+      myAns = []; myIdx = 0; myGid = "";
     }
 
     window.addEventListener("pagehide", notifyLeaving);
@@ -914,67 +938,68 @@
     });
 
     // =========================================================================
-    // Game Flow (Host Authoritative)
+    // Game Flow (Host Authoritative) — 각자 끝까지 푼 뒤, 모두 끝나면 한꺼번에 정답 공개
     // =========================================================================
+    function roundQ(rd) {
+      return rd.q ? { q: rd.q, options: rd.o } : QUIZ_QUESTIONS[rd.i];
+    }
+
+    function computeProgress(r) {
+      const prog = {};
+      Object.keys(r.players || {}).forEach(pid => {
+        prog[pid] = ((r.answers || {})[pid] || []).filter(x => x !== null && x !== undefined).length;
+      });
+      return prog;
+    }
+
+    // 내 진행 상황(내가 몇 번째 문제를 풀고 있는지)은 내 폰에만 저장
+    function syncLocalGame() {
+      if (!roomState) return;
+      const gid = roomState.gameId || "";
+      if (gid === myGid) return;
+      const N = (roomState.rounds || []).length;
+      myGid = gid;
+      myAns = Array(N).fill(null);
+      const done = (roomState.progress || {})[myId] || 0;   // 새로고침 후 다시 들어온 경우 이어서
+      myIdx = Math.min(done, N);
+    }
+
     function startGame() {
       if (!isHost) return;
       const pIds = Object.keys(roomState.players || {});
       if (pIds.length < 2) return showToast("최소 2명 이상 모여야 시작할 수 있습니다!");
 
       pIds.forEach(pid => { roomState.players[pid].score = 0; });
-      roomState.round = 0;
-      roomState.lastTargetId = "";
+      roomState.gameId = Math.random().toString(36).slice(2, 8);
       roomState.usedTopics = [];
-      advanceRound();
-    }
+      roomState.answers = {};
+      if (!roomState.players[roomState.mainTargetId]) roomState.mainTargetId = roomState.hostId;
 
-    // 다음 라운드로: 랜덤이면 바로 시작, 지정이면 방장이 주인공 고르는 단계로
-    function advanceRound() {
-      if (!isHost) return;
-      const nextRound = (roomState.round || 0) + 1;
-      if (nextRound > roomState.totalRounds) {
-        roomState.status = "finished";
-        pushHostSysMsg("🎉 모든 라운드가 종료되었습니다! 최종 순위를 확인하세요.");
-        broadcastState();
-        return;
+      // 문제 전부와 문제별 주인공을 미리 정해둠 (랜덤: 돌아가며 골고루 / 지정: 한 명이 전부)
+      const rounds = [];
+      let bag = [], last = "";
+      for (let i = 0; i < roomState.totalRounds; i++) {
+        const def = Object.assign({}, pickNextQuestion());
+        let t;
+        if (roomState.targetMode === "pick") {
+          t = roomState.mainTargetId;
+        } else {
+          if (bag.length === 0) {
+            bag = pIds.slice().sort(() => Math.random() - 0.5);
+            if (bag.length > 1 && bag[0] === last) bag.push(bag.shift());
+          }
+          t = bag.shift();
+          last = t;
+        }
+        def.t = t;
+        rounds.push(def);
       }
-
-      const pIds = Object.keys(roomState.players || {});
-      if (pIds.length === 0) return;
-
-      if (roomState.targetMode === "pick") {
-        roomState.status = "picking";
-        roomState.targetId = "";
-        roomState.currentQ = null;
-        roomState.answers = {};
-        pushHostSysMsg(`👆 ${nextRound}라운드 — 방장이 주인공을 고르는 중...`);
-        broadcastState();
-        return;
-      }
-
-      beginRound(chooseRandomTarget());
-    }
-
-    // 랜덤 주인공 (2명 이상이면 직전 주인공은 연속으로 안 걸리게)
-    function chooseRandomTarget() {
-      const pIds = Object.keys(roomState.players || {});
-      let pool = pIds;
-      if (pIds.length > 1 && roomState.lastTargetId) {
-        pool = pIds.filter(pid => pid !== roomState.lastTargetId);
-      }
-      return pool[Math.floor(Math.random() * pool.length)];
-    }
-
-    // 지정 모드: 방장이 주인공 선택
-    function pickTarget(pid) {
-      if (!isHost || !roomState || roomState.status !== "picking") return;
-      if (!roomState.players[pid]) return showToast("그 플레이어는 방에 없어요.");
-      beginRound(pid);
-    }
-
-    function pickRandomTarget() {
-      if (!isHost || !roomState || roomState.status !== "picking") return;
-      beginRound(chooseRandomTarget());
+      roomState.rounds = rounds;
+      roomState.status = "playing";
+      roomState.allDone = false;
+      roomState.revealIdx = 0;
+      pushHostSysMsg(`🚀 게임 시작! 각자 ${rounds.length}문제를 끝까지 풀어 주세요. 모두 끝나면 정답이 공개돼요.`);
+      broadcastState(true);
     }
 
     // 대기실에서 방장이 주인공 방식 바꾸기
@@ -985,94 +1010,133 @@
       broadcastState();
     }
 
+    // 지정 모드: 방장이 전 문제 주인공 선택
+    function setMainTarget(pid) {
+      if (!isHost || !roomState || roomState.status !== "waiting" || !roomState.players[pid]) return;
+      roomState.mainTargetId = pid;
+      broadcastState();
+    }
+
     // 같은 주제(예: '점심 메뉴')는 말투만 다른 문제가 여러 개라서, 한 게임에서 주제가 안 겹치게 고름
     function questionTopic(q) {
       return q.t || q.q;
     }
 
+    // 문제 하나 고르기 → {i: 번호} 또는 {q, o: 보기들}(커스텀)
     function pickNextQuestion() {
       roomState.customQueue = roomState.customQueue || [];
       if (roomState.customQueue.length) return roomState.customQueue.shift();
       const usedT = new Set(roomState.usedTopics || []);
-      let cands = QUIZ_QUESTIONS.filter(q => !usedT.has(questionTopic(q)));
-      if (cands.length === 0) { usedT.clear(); cands = QUIZ_QUESTIONS; }
-      const q = cands[Math.floor(Math.random() * cands.length)];
-      usedT.add(questionTopic(q));
+      let idxs = QUIZ_QUESTIONS.map((_, i) => i).filter(i => !usedT.has(questionTopic(QUIZ_QUESTIONS[i])));
+      if (idxs.length === 0) { usedT.clear(); idxs = QUIZ_QUESTIONS.map((_, i) => i); }
+      const i = idxs[Math.floor(Math.random() * idxs.length)];
+      usedT.add(questionTopic(QUIZ_QUESTIONS[i]));
       roomState.usedTopics = Array.from(usedT);
-      return q;
+      return { i };
     }
 
     function queueCustomQuestion(fromName, q, options) {
       if (!isHost || !roomState) return;
-      q = String(q || "").trim().slice(0, 80);
+      q = String(q || "").trim().slice(0, 60);
       if (!q || !Array.isArray(options) || options.length !== 5) return;
-      const opts = options.map(o => String(o || "").trim().slice(0, 40));
+      const opts = options.map(o => String(o || "").trim().slice(0, 30));
       if (opts.some(o => !o)) return;
       roomState.customQueue = roomState.customQueue || [];
-      roomState.customQueue.push({ q, options: opts });
-      pushHostSysMsg(`✍️ ${fromName}님이 커스텀 문제를 추가했습니다. (다음 라운드부터 먼저 나와요 · 대기 ${roomState.customQueue.length}개)`);
+      if (roomState.customQueue.length >= 5) return;
+      roomState.customQueue.push({ q, o: opts });
+      pushHostSysMsg(`✍️ ${fromName}님이 커스텀 문제를 추가했습니다. (다음 게임 시작 때 먼저 나와요 · 대기 ${roomState.customQueue.length}개)`);
       broadcastState();
     }
 
-    function beginRound(targetId) {
-      const nextRound = (roomState.round || 0) + 1;
-      const q = pickNextQuestion();
-
-      roomState.status = "playing";
-      roomState.round = nextRound;
-      roomState.targetId = targetId;
-      roomState.lastTargetId = targetId;
-      roomState.currentQ = q;
-      roomState.answers = {};
-
-      pushHostSysMsg(`📢 ${nextRound}라운드 시작! 주인공은 [${roomState.players[targetId]?.name}]님입니다.`);
-      broadcastState();
-    }
-
+    // 내 답 고르기 → 바로 다음 문제로 (끝까지 가면 '기다리는 중' 화면)
     function selectOption(optIdx) {
       if (!roomState || roomState.status !== "playing") return;
+      syncLocalGame();
+      const N = (roomState.rounds || []).length;
+      if (myIdx >= N) return;
+      const r = myIdx;
+      myAns[r] = optIdx;
+      myIdx = r + 1;
       if (isHost) {
-        handleAnswerSubmit(myId, optIdx);
+        handleAnswerSubmit(myId, r, optIdx);
       } else if (roomCode) {
-        roomState.answers = roomState.answers || {};
-        roomState.answers[myId] = optIdx;
-        renderGameRoom();
-        sendToHost({ type: "answer", uid: myId, optIdx });
+        sendToHost({ type: "answer", r, optIdx });
       }
+      renderGameRoom();
     }
 
-    function handleAnswerSubmit(uid, optIdx) {
+    function prevQuestion() {
+      if (!roomState || roomState.status !== "playing") return;
+      if (myIdx > 0) { myIdx--; renderGameRoom(); }
+    }
+
+    function handleAnswerSubmit(uid, r, optIdx) {
       if (!isHost || !roomState || roomState.status !== "playing") return;
-      if (!roomState.players[uid] || !Number.isInteger(optIdx) || optIdx < 0 || optIdx >= (roomState.currentQ?.options?.length || 5)) return;
-      roomState.answers[uid] = optIdx;
+      const N = (roomState.rounds || []).length;
+      if (!roomState.players[uid]) return;
+      if (!Number.isInteger(r) || r < 0 || r >= N) return;
+      if (!Number.isInteger(optIdx) || optIdx < 0 || optIdx > 4) return;
+      roomState.answers = roomState.answers || {};
+      if (!roomState.answers[uid]) roomState.answers[uid] = Array(N).fill(null);
+      roomState.answers[uid][r] = optIdx;
       checkAllAnsweredHost();
       broadcastState();
     }
 
-    function checkAllAnsweredHost() {
+    function allDoneNow() {
       const pIds = Object.keys(roomState.players || {});
-      if (pIds.length === 0) return;
-      const allDone = pIds.every(pid => roomState.answers[pid] !== undefined && roomState.answers[pid] !== null);
-      if (!allDone) return;
+      const N = (roomState.rounds || []).length;
+      const prog = computeProgress(roomState);
+      return pIds.length > 0 && N > 0 && pIds.every(pid => prog[pid] >= N);
+    }
 
-      const targetChoice = roomState.answers[roomState.targetId];
-      const correctNames = [];
+    // 모두 끝까지 풀었는지만 확인 (공개는 방장이 버튼을 눌러야 시작)
+    function checkAllAnsweredHost() {
+      if (!roomState || roomState.status !== "playing") return;
+      const done = allDoneNow();
+      if (done && !roomState.allDone) pushHostSysMsg("✅ 모두 다 풀었어요! 방장이 '정답 공개'를 누르면 시작돼요.");
+      roomState.allDone = done;
+    }
 
-      pIds.forEach(pid => {
-        if (pid !== roomState.targetId && roomState.answers[pid] === targetChoice) {
-          roomState.players[pid].score = (roomState.players[pid].score || 0) + 10;
-          correctNames.push(roomState.players[pid].name);
-        }
+    // 방장: 정답 공개 시작 → 문제 1번부터 한 문제씩
+    function startReveal() {
+      if (!isHost || !roomState || roomState.status !== "playing") return;
+      if (!allDoneNow()) return showToast("아직 다 풀지 못한 사람이 있어요.");
+      roomState.status = "revealing";
+      roomState.revealIdx = 0;
+      pushHostSysMsg("🎬 정답 공개를 시작합니다!");
+      broadcastState(true);
+    }
+
+    function nextReveal() {
+      if (!isHost || !roomState || roomState.status !== "revealing") return;
+      const N = (roomState.rounds || []).length;
+      if ((roomState.revealIdx || 0) + 1 >= N) { finishGame(); }
+      else { roomState.revealIdx = (roomState.revealIdx || 0) + 1; }
+      broadcastState(true);
+    }
+
+    // 문제 i까지의 누적 점수 (공개 화면에서 점수가 미리 새지 않게 화면에서 계산)
+    function scoresUpTo(r, upto) {
+      const sc = {};
+      const players = r.players || {}, ans = r.answers || {};
+      Object.keys(players).forEach(pid => { sc[pid] = 0; });
+      (r.rounds || []).forEach((rd, i) => {
+        if (i > upto) return;
+        const ta = (ans[rd.t] || [])[i];
+        if (!players[rd.t] || ta === null || ta === undefined) return;   // 주인공이 나갔으면 그 문제는 제외
+        Object.keys(players).forEach(pid => {
+          if (pid !== rd.t && (ans[pid] || [])[i] === ta) sc[pid] += 10;
+        });
       });
+      return sc;
+    }
 
-      const targetName = roomState.players[roomState.targetId]?.name || "주인공";
-      const chosenText = roomState.currentQ.options[targetChoice];
-      const summary = correctNames.length > 0
-        ? `정답자: ${correctNames.join(", ")} (+10점)`
-        : `맞힌 사람이 없습니다.`;
-
-      roomState.status = "reveal";
-      pushHostSysMsg(`✨ ${targetName}님의 선택: '${chosenText}' (${summary})`);
+    function finishGame() {
+      const sc = scoresUpTo(roomState, (roomState.rounds || []).length);
+      Object.keys(roomState.players).forEach(pid => { roomState.players[pid].score = sc[pid] || 0; });
+      roomState.status = "finished";
+      pushHostSysMsg("🏆 정답 공개가 끝났어요! 최종 순위를 확인하세요.");
     }
 
     function addCustomQuestion() {
@@ -1088,7 +1152,7 @@
         queueCustomQuestion(myName, q, opts);
       } else if (roomCode) {
         sendToHost({ type: "add_question", q: q.trim(), options: opts });
-        showToast("커스텀 문제를 보냈어요! 다음 라운드부터 먼저 나와요.");
+        showToast("커스텀 문제를 보냈어요! 게임 시작할 때 먼저 나와요.");
       }
     }
 
@@ -1115,7 +1179,9 @@
     function nudgeAllUnanswered() {
       if (!roomState || roomState.status !== "playing") return;
       const pIds = Object.keys(roomState.players || {});
-      const pending = pIds.filter(pid => roomState.answers[pid] === undefined && pid !== myId);
+      const N = (roomState.rounds || []).length;
+      const prog = isHost ? computeProgress(roomState) : (roomState.progress || {});
+      const pending = pIds.filter(pid => pid !== myId && (prog[pid] || 0) < N);
       if (pending.length === 0) return showToast("모두 선택을 완료했습니다!");
       if (!nudgeCooldownOk()) return;
       if (isHost) {
@@ -1175,72 +1241,76 @@
     function renderGameRoom() {
       const r = roomState;
       if (!r) return;
+      syncLocalGame();
+      const stageArea = document.querySelector(".stage-area");
+      const keepScroll = stageArea.scrollTop;
 
       document.getElementById("room-header-title").textContent = r.title;
       const roundInd = document.getElementById("round-indicator");
       const nudgeAllBtn = document.getElementById("nudge-all-btn");
+      const rounds = r.rounds || [];
+      const N = rounds.length;
+      const players = r.players || {};
+      const prog = isHost ? computeProgress(r) : (r.progress || {});
+      const amIHost = r.hostId === myId;
 
       if (r.status === "waiting") {
         roundInd.textContent = "대기중";
         nudgeAllBtn.style.display = "none";
-      } else if (r.status === "picking") {
-        roundInd.textContent = `${(r.round || 0) + 1}/${r.totalRounds}R 주인공 선택`;
-        nudgeAllBtn.style.display = "none";
       } else if (r.status === "playing") {
-        roundInd.textContent = `${r.round}/${r.totalRounds}R`;
+        roundInd.textContent = myIdx >= N ? "다 풀었어요 · 대기중" : `${myIdx + 1}/${N}문제`;
         nudgeAllBtn.style.display = "inline-block";
-      } else if (r.status === "reveal") {
-        roundInd.textContent = `${r.round}/${r.totalRounds}R 결과`;
+      } else if (r.status === "revealing") {
+        roundInd.textContent = `정답 공개 ${Math.min((r.revealIdx || 0) + 1, N)}/${N}`;
         nudgeAllBtn.style.display = "none";
       } else {
-        roundInd.textContent = "종료";
+        roundInd.textContent = "최종 결과";
         nudgeAllBtn.style.display = "none";
       }
+      const liveScores = r.status === "revealing" ? scoresUpTo(r, r.revealIdx || 0) : null;
 
-      // Left-Top HUD: (닉네임) : (선택한 답) + 점수
+      // Left-Top HUD: 닉네임 + 푼 문제 수 + 점수
       const hudEl = document.getElementById("hud-players");
-      const players = r.players || {};
-      const answers = r.answers || {};
-      const isReveal = r.status === "reveal" || r.status === "finished";
-
       hudEl.innerHTML = Object.entries(players).map(([pid, p]) => {
-        const isTarget = pid === r.targetId && (r.status === "playing" || r.status === "reveal");
-        const hasAns = answers[pid] !== undefined && answers[pid] !== null;
+        const isTarget = r.status === "waiting" && r.targetMode === "pick" && pid === r.mainTargetId;
         let statusHtml = "";
-
         if (r.status === "playing") {
-          if (hasAns) {
+          const n = prog[pid] || 0;
+          if (n >= N) {
             statusHtml = `<span style="color:var(--green); font-weight:700;">완료✅</span>`;
           } else {
-            statusHtml = `<span style="color:var(--text-sub);">고민중</span>` +
-              (pid !== myId ? `<button class="nudge-mini-btn" onclick="nudgePlayer('${pid}')">재촉</button>` : "");
+            statusHtml = `<span style="color:var(--text-sub);">${n}/${N}</span>` +
+              (pid !== myId ? `<button class="nudge-mini-btn" onclick="nudgePlayer('${escapeHtml(pid)}')">재촉</button>` : "");
           }
-        } else if (isReveal && r.currentQ && hasAns) {
-          const ansText = r.currentQ.options[answers[pid]];
-          statusHtml = `<span class="ans-tag">: ${escapeHtml(ansText)}</span>`;
         }
-
         return `
           <div class="hud-chip ${isTarget ? 'target' : ''}">
             <span>${isTarget ? '👑' : ''}${escapeHtml(p.name)}</span>
             ${statusHtml}
-            <span class="score">${p.score || 0}점</span>
+            <span class="score">${liveScores ? (liveScores[pid] || 0) : (p.score || 0)}점</span>
           </div>
         `;
       }).join("");
 
       // Center Stage
       const stageEl = document.getElementById("center-stage");
-      const amIHost = r.hostId === myId;
 
       if (r.status === "waiting") {
+        const pick = r.targetMode === "pick";
+        const mainName = players[r.mainTargetId]?.name || "방장";
         stageEl.innerHTML = `
           <div style="margin-bottom:6px; font-size:16px; font-weight:800;">친구들을 기다리는 중...</div>
-          <div style="font-size:12px; color:var(--text-sub); margin-bottom:10px;">대기방 목록에 떠 있어요. 친구들이 사이트에 들어와서 이 방을 누르면 입장돼요!</div>
-          <div style="font-size:12px; margin-bottom:14px; display:flex; align-items:center; gap:6px; justify-content:center;">
-            주인공 방식: <strong style="color:var(--accent);">${r.targetMode === "pick" ? "👆 지정 (방장이 고름)" : "🎲 랜덤"}</strong>
+          <div style="font-size:12px; color:var(--text-sub); margin-bottom:10px; line-height:1.5;">대기방 목록에 떠 있어요. 친구들이 사이트에 들어와서 이 방을 누르면 입장돼요!<br/>게임이 시작되면 각자 ${r.totalRounds}문제를 끝까지 풀고, 모두 끝나면 정답이 한꺼번에 공개돼요.</div>
+          <div style="font-size:12px; margin-bottom:${pick ? 6 : 14}px; display:flex; align-items:center; gap:6px; justify-content:center;">
+            주인공 방식: <strong style="color:var(--accent);">${pick ? "👆 지정 (한 명이 모든 문제의 주인공)" : "🎲 랜덤 (문제마다 돌아가며)"}</strong>
             ${amIHost ? `<button class="btn btn-secondary btn-sm" onclick="toggleTargetMode()">바꾸기</button>` : ""}
           </div>
+          ${pick ? `
+            <div style="font-size:12px; margin-bottom:6px;">지금 주인공: <strong style="color:var(--accent);">👑 ${escapeHtml(mainName)}</strong></div>
+            ${amIHost ? `<div class="pick-grid" style="margin-bottom:14px;">
+              ${Object.entries(players).map(([pid, p]) => `<button class="pick-btn" onclick="setMainTarget('${escapeHtml(pid)}')">${escapeHtml(p.name)}${pid === myId ? " (나)" : ""}</button>`).join("")}
+            </div>` : `<div style="margin-bottom:14px;"></div>`}
+          ` : ""}
           <div style="display:flex; gap:8px; flex-wrap:wrap; justify-content:center;">
             <button class="btn btn-secondary" onclick="addCustomQuestion()">✍️ 커스텀 문제 추가</button>
             ${amIHost
@@ -1248,76 +1318,122 @@
               : `<span style="font-size:12px; color:var(--accent); align-self:center;">방장이 시작하길 기다리는 중...</span>`}
           </div>
         `;
-      } else if (r.status === "picking") {
-        const nextR = (r.round || 0) + 1;
-        stageEl.innerHTML = amIHost ? `
-          <div class="target-banner">👆 ${nextR}라운드 주인공을 골라주세요</div>
-          <div class="pick-grid">
-            ${Object.entries(players).map(([pid, p]) => `
-              <button class="pick-btn" onclick="pickTarget('${escapeHtml(pid)}')">${escapeHtml(p.name)}${pid === myId ? " (나)" : ""}</button>
-            `).join("")}
-          </div>
-          <button class="btn btn-secondary btn-sm" style="margin-top:12px;" onclick="pickRandomTarget()">🎲 이번만 랜덤으로</button>
-        ` : `
-          <div class="target-banner">👆 ${nextR}라운드</div>
-          <div style="font-size:16px; font-weight:800;">방장이 주인공을 고르는 중...</div>
-        `;
-      } else if (r.status === "playing" && r.currentQ) {
-        const targetName = players[r.targetId]?.name || "주인공";
-        const isMeTarget = r.targetId === myId;
-        const myChoice = answers[myId];
-
-        stageEl.innerHTML = `
-          <div class="target-banner">
-            ${isMeTarget ? `👑 이번 주인공은 [나]! 내 취향을 고르세요` : `🎯 주인공 [${escapeHtml(targetName)}]님이 고를 것 같은 답은?`}
-          </div>
-          <div class="question-text">${escapeHtml(r.currentQ.q)}</div>
-          <div class="options-grid">
-            ${r.currentQ.options.map((opt, idx) => `
-              <button class="opt-btn ${myChoice === idx ? 'selected' : ''}" onclick="selectOption(${idx})">
-                <span class="opt-num">${idx + 1}</span>
-                <span>${escapeHtml(opt)}</span>
-              </button>
-            `).join("")}
-          </div>
-        `;
-      } else if (r.status === "reveal" && r.currentQ) {
-        const targetName = players[r.targetId]?.name || "주인공";
-        const targetChoiceIdx = answers[r.targetId];
-        const targetChoiceText = r.currentQ.options[targetChoiceIdx] || "미선택";
-        const correctList = Object.entries(players)
-          .filter(([pid]) => pid !== r.targetId && answers[pid] === targetChoiceIdx)
-          .map(([, p]) => p.name);
-
-        stageEl.innerHTML = `
-          <div class="reveal-box">
-            <div class="reveal-who">👑 주인공 [${escapeHtml(targetName)}]의 선택</div>
-            <div class="reveal-ans">"${escapeHtml(targetChoiceText)}"</div>
-            <div class="reveal-sub">
-              ${correctList.length > 0 ? `🎉 정답자 (+10점): <strong>${escapeHtml(correctList.join(", "))}</strong>` : `맞힌 사람이 없습니다.`}
+      } else if (r.status === "playing" && N > 0) {
+        if (myIdx < N) {
+          const rd = rounds[myIdx];
+          const q = roundQ(rd);
+          const isMeTarget = rd.t === myId;
+          const targetName = players[rd.t]?.name || "나간 주인공";
+          const myChoice = myAns[myIdx];
+          stageEl.innerHTML = `
+            <div class="target-banner">
+              ${isMeTarget ? `👑 이번 주인공은 [나]! 내 취향을 고르세요` : `🎯 주인공 [${escapeHtml(targetName)}]님이 고를 것 같은 답은?`}
             </div>
-            ${amIHost
-              ? `<button class="btn" onclick="advanceRound()">${r.round >= r.totalRounds ? '🏆 최종 결과 보기' : '➡️ 다음 문제로'}</button>`
-              : `<div style="font-size:11px; color:var(--text-sub);">방장이 다음 라운드를 진행할 때까지 대기중...</div>`}
+            <div style="font-size:11px; color:var(--text-sub); margin-bottom:6px;">${myIdx + 1} / ${N}</div>
+            <div class="question-text">${escapeHtml(q.q)}</div>
+            <div class="options-grid">
+              ${q.options.map((opt, idx) => `
+                <button class="opt-btn ${myChoice === idx ? 'selected' : ''}" onclick="selectOption(${idx})">
+                  <span class="opt-num">${idx + 1}</span>
+                  <span>${escapeHtml(opt)}</span>
+                </button>
+              `).join("")}
+            </div>
+            ${myIdx > 0 ? `<button class="btn btn-secondary btn-sm" style="margin-top:10px;" onclick="prevQuestion()">↩ 이전 문제</button>` : ""}
+          `;
+        } else {
+          const waitingList = Object.entries(players).filter(([pid]) => (prog[pid] || 0) < N);
+          stageEl.innerHTML = `
+            <div class="reveal-box">
+              <div class="reveal-who">${waitingList.length ? "✅ 나는 다 풀었어요!" : "🎉 모두 다 풀었어요!"}</div>
+              <div class="reveal-sub" style="margin-bottom:8px;">${waitingList.length ? "모두 끝까지 풀면 방장이 정답 공개를 눌러요." : (amIHost ? "준비됐으면 정답 공개를 눌러 주세요!" : "방장이 정답 공개를 누르길 기다리는 중...")}</div>
+              <div style="font-size:12px; text-align:left; margin-bottom:10px;">
+                ${waitingList.length
+                  ? waitingList.map(([pid, p]) => `<div style="padding:3px 0;">⏳ ${escapeHtml(p.name)} — ${prog[pid] || 0}/${N}</div>`).join("")
+                  : ""}
+              </div>
+              ${(!waitingList.length && amIHost) ? `<button class="btn" style="margin-right:6px;" onclick="startReveal()">🎬 정답 공개</button>` : ""}
+              <button class="btn btn-secondary btn-sm" onclick="prevQuestion()">↩ 답 수정하기</button>
+            </div>
+          `;
+        }
+      } else if (r.status === "revealing" && N > 0) {
+        const i = Math.min(r.revealIdx || 0, N - 1);
+        const rd = rounds[i];
+        const q = roundQ(rd);
+        const ans = r.answers || {};
+        const tName = players[rd.t]?.name;
+        const tAns = (ans[rd.t] || [])[i];
+        const valid = !!tName && tAns !== null && tAns !== undefined;
+        const picks = q.options.map(() => []);
+        Object.entries(players).forEach(([pid, p]) => {
+          const g = (ans[pid] || [])[i];
+          if (g !== null && g !== undefined && picks[g]) picks[g].push({ pid, name: p.name });
+        });
+        const winners = valid ? picks[tAns].filter(x => x.pid !== rd.t).map(x => x.name) : [];
+        stageEl.innerHTML = `
+          <div class="target-banner">📣 정답 공개 ${i + 1}/${N} · 주인공 [${escapeHtml(tName || "나간 주인공")}]</div>
+          <div class="question-text">${escapeHtml(q.q)}</div>
+          <div class="options-grid">
+            ${q.options.map((opt, idx) => `
+              <div class="rv-opt ${valid && idx === tAns ? 'rv-opt-ans' : ''}">
+                <div class="rv-opt-main">
+                  <span class="opt-num">${idx + 1}</span>
+                  <span style="flex:1;">${escapeHtml(opt)}</span>
+                  ${valid && idx === tAns ? '<span class="rv-badge">✅ 정답</span>' : ''}
+                </div>
+                ${picks[idx].length ? `<div class="rv-opt-names">${picks[idx].map(x => (x.pid === rd.t ? '👑' : '') + escapeHtml(x.name)).join(', ')}</div>` : ''}
+              </div>
+            `).join("")}
           </div>
+          <div style="font-size:12px; margin-top:8px; color:#cbd5e1;">
+            ${!valid ? "주인공이 나가서 이 문제는 제외돼요" : (winners.length ? `🎉 맞힌 사람: <strong style="color:#86efac;">${escapeHtml(winners.join(", "))}</strong> (+10점)` : "맞힌 사람이 없어요 😢")}
+          </div>
+          ${amIHost
+            ? `<button class="btn" style="margin-top:10px;" onclick="nextReveal()">${i + 1 >= N ? "🏆 최종 결과 보기" : "➡️ 다음 문제"}</button>`
+            : `<div style="font-size:11px; color:var(--text-sub); margin-top:10px;">방장이 다음 문제로 넘길 때까지 기다리는 중...</div>`}
         `;
       } else if (r.status === "finished") {
         const sorted = Object.values(players).sort((a, b) => (b.score || 0) - (a.score || 0));
+        const ans = r.answers || {};
+        const detail = rounds.map((rd, i) => {
+          const q = roundQ(rd);
+          const tAns = (ans[rd.t] || [])[i];
+          const tName = players[rd.t]?.name;
+          if (!tName || tAns === null || tAns === undefined) {
+            return `<div class="rv-item"><div class="rv-q">${i + 1}. ${escapeHtml(q.q)}</div><div class="rv-t">주인공이 나가서 제외됐어요</div></div>`;
+          }
+          const guesses = Object.entries(players).filter(([pid]) => pid !== rd.t).map(([pid, p]) => {
+            const g = (ans[pid] || [])[i];
+            const ok = g === tAns;
+            return `<span class="${ok ? 'rv-ok' : 'rv-no'}">${ok ? '⭕' : '❌'} ${escapeHtml(p.name)}${ok ? '' : ' : ' + escapeHtml(q.options[g] ?? '-')}</span>`;
+          }).join("");
+          return `
+            <div class="rv-item">
+              <div class="rv-q">${i + 1}. ${escapeHtml(q.q)}</div>
+              <div class="rv-t">👑 ${escapeHtml(tName)} : <b>${escapeHtml(q.options[tAns])}</b></div>
+              <div class="rv-g">${guesses}</div>
+            </div>`;
+        }).join("");
         stageEl.innerHTML = `
-          <div class="reveal-box">
+          <div class="reveal-box" style="max-width:460px;">
             <div class="reveal-who">🏆 최종 랭킹</div>
             <div style="margin:10px 0; text-align:left;">
               ${sorted.map((p, i) => `
                 <div style="display:flex; justify-content:space-between; padding:6px 10px; background:rgba(0,0,0,0.25); border-radius:6px; margin-bottom:5px; font-size:14px;">
-                  <span>${i === 0 ? '🥇' : i === 1 ? '🥈' : i === 2 ? '🥉' : (i+1)+'위'} <strong>${escapeHtml(p.name)}</strong></span>
+                  <span>${i === 0 ? '🥇' : i === 1 ? '🥈' : i === 2 ? '🥉' : (i + 1) + '위'} <strong>${escapeHtml(p.name)}</strong></span>
                   <span style="color:var(--accent); font-weight:800;">${p.score || 0}점</span>
                 </div>
               `).join("")}
             </div>
-            ${amIHost ? `<button class="btn" onclick="startGame()">🔄 다시 하기</button>` : ''}
+            ${amIHost ? `<button class="btn" onclick="startGame()">🔄 다시 하기</button>` : `<div style="font-size:11px; color:var(--text-sub);">방장이 '다시 하기'를 누르면 새 게임이 시작돼요.</div>`}
+            <div class="rv-title">📋 문제별 정답 공개</div>
+            ${detail}
           </div>
         `;
       }
+
+      stageArea.scrollTop = keepScroll;
 
       // Chat Feed
       const chatEl = document.getElementById("chat-messages");
